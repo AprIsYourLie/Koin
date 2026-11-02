@@ -1,5 +1,6 @@
 import { ChangeEvent, DragEvent, FormEvent, MouseEvent, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { applyImport } from "./billModel";
 import {
   CATEGORY_COLORS, CATEGORIES, STORE_KEY, counts, createBook, displayTransaction, monthlyTagThemes,
   applyMonthlyAccounting, closestLedgerDate, contextTransactionIds, deleteTransaction, detachTransactions, filterTransactions, groupsInRange, groupTransactionsByDay, linkTransactions, mergeGroups, monthEnd, monthlyPaymentSummary, netExpense, planImport, readBook, relatedTransactions, relationIndex, renameMonthlyTag, setCounted, setTags, transactionSources, convertGroupTags,
@@ -149,14 +150,12 @@ export default function KoinApp() {
   }
 
   function completeImport(preview: ImportPreview) {
+    const result = applyImport(transactions, preview);
     setGroups((currentGroups) => mergeGroups(currentGroups, preview.groups));
-    setTransactions((currentItems) => {
-      const known = new Set(currentItems.map((item) => item.id));
-      return [...currentItems, ...preview.added.filter((item) => !known.has(item.id))];
-    });
+    setTransactions(result.transactions);
     if (preview.months.length) setMonth(preview.months.at(-1)!);
     setImportOpen(false);
-    setToast(`新增 ${preview.added.length} 条，跳过重复 ${preview.duplicates} 条`);
+    setToast(`新增 ${result.added} 条${result.updated ? `，更正 ${result.updated} 条` : ""}，跳过重复 ${preview.duplicates} 条${result.conflicts ? `；${result.conflicts} 条与本机修改冲突，已保留本机内容` : ""}`);
   }
 
   return <div className="app-shell">
@@ -871,24 +870,30 @@ function ImportDialog({ existing, groups, onClose, onComplete }: { existing: Tra
     setError(""); setPreview(null); setFiles(chosen.map((file) => ({ name: file.name, size: file.size }))); setReading(true);
     try {
       const records: Transaction[] = [];
+      const corrections: unknown[] = [];
       let importedGroups: PurposeGroup[] = [];
       let invalid = 0; let total = 0;
       for (const file of chosen) {
         if (!file.name.toLowerCase().endsWith(".json")) throw new Error(`${file.name} 不是 JSON 文件`);
-        const parsed = convertGroupTags(readBook(JSON.parse(await file.text())), groups);
+        const document = JSON.parse(await file.text());
+        const parsed = convertGroupTags(readBook(document), groups);
+        if (document.corrections !== undefined) {
+          if (document.version !== 8 || !Array.isArray(document.corrections)) throw new Error("定向更正文件格式无效");
+          corrections.push(...document.corrections);
+        }
         records.push(...parsed.transactions);
         importedGroups = mergeGroups(importedGroups, parsed.groups);
         invalid += parsed.invalid; total += parsed.total;
       }
-      const plan = planImport(existing, { transactions: records, groups: importedGroups }, groups);
-      setPreview({ ...plan, invalid: plan.invalid + invalid, total });
+      const plan = planImport(existing, { version: 8, transactions: records, groups: importedGroups, corrections }, groups);
+      setPreview({ ...plan, invalid: plan.invalid + invalid, total: total + corrections.length });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "文件读取失败，请检查 JSON 格式");
     } finally { setReading(false); }
   }
 
   const period = preview?.months.length ? preview.months.length === 1 ? formatMonth(preview.months[0]) : `${formatMonth(preview.months[0])} — ${formatMonth(preview.months.at(-1)!)}` : "无有效记录";
-  const ready = Boolean(preview && (preview.added.length || preview.groups.length));
+  const ready = Boolean(preview && (preview.added.length || preview.updates.length || preview.groups.length));
   return <Modal title="导入账单" className="import-modal" onClose={onClose}><div className="import-dialog">
     <div className="import-body">
       {files.length === 0 && <div className="import-intro"><p>选择整理好的 Koin JSON 或账本备份。</p><span>可一次选择多个文件，确认前会先预览。</span></div>}
@@ -902,8 +907,10 @@ function ImportDialog({ existing, groups, onClose, onComplete }: { existing: Tra
       {files.length > 0 && <section className="import-files" aria-label="已选文件"><div className="import-section-heading"><h3>已选文件</h3><span>{files.length} 个</span></div><ul>{files.map((file, index) => <li key={`${file.name}-${index}`}><span className="file-type" aria-hidden="true">JSON</span><div><strong>{file.name}</strong><small>{file.size < 1024 * 1024 ? `${Math.max(1, Math.ceil(file.size / 1024))} KB` : `${(file.size / 1024 / 1024).toFixed(1)} MB`}</small></div></li>)}</ul></section>}
       {error && <p className="import-error" role="alert">{error}</p>}
       {preview && <section className="import-results" aria-label="导入预览"><div className="import-section-heading"><h3>导入预览</h3><span>共读取 {preview.total} 条</span></div><div className="import-period"><span>账单月份</span><strong>{period}</strong></div><div className="import-preview"><div className="new-records"><span>新增</span><strong>{preview.added.length}<small> 条</small></strong></div><div><span>重复</span><strong>{preview.duplicates}<small> 条</small></strong></div><div className={preview.invalid ? "invalid-records" : ""}><span>无效</span><strong>{preview.invalid}<small> 条</small></strong></div></div><p className="import-hint">重复记录保留账本里的修改；无效记录会跳过。{preview.groups.length > 0 && `同时新增 ${preview.groups.length} 个标签主题。`}</p>{!ready && <p className="import-no-new" role="status">{preview.duplicates > 0 && !preview.invalid ? "这些记录已在账本中，无需重复导入。" : "文件中没有可导入的新记录。"}</p>}</section>}
+      {preview && preview.updates.length > 0 && <details className="correction-preview"><summary>查看 {preview.updates.length} 条定向更正</summary><p>仅修改下列字段，保留其余本机内容。</p><ul>{preview.updates.map((change) => { const item = existing.find((row) => row.id === change.id)!; return <li key={change.id}><strong>{item.date} · {displayTransaction(item).title} · ¥{yuan(item.amount)}</strong>{change.changes.category !== undefined && <span>类别：{change.expected.category} → {change.changes.category}</span>}{change.changes.note !== undefined && <span>用途：{change.expected.note || "未填写"} → {change.changes.note || "未填写"}</span>}{change.changes.evidence !== undefined && <span>更新来源凭证</span>}</li>; })}</ul></details>}
+    {preview && preview.conflicts.length > 0 && <details className="correction-preview correction-conflicts"><summary>{preview.conflicts.length} 条更正与本机内容不符，已跳过</summary><p>保留你后来修改的内容，缺失的记录也不会重新建立。</p><ul>{preview.conflicts.map((id) => { const item = existing.find((row) => row.id === id); return <li key={id}>{item ? `${item.date} · ${displayTransaction(item).title} · ¥${yuan(item.amount)}` : "本机中未找到这条记录"}</li>; })}</ul></details>}
     </div>
-    <div className="modal-actions import-actions"><button className="secondary" onClick={onClose}>取消</button><button className="primary" disabled={reading || !ready} onClick={() => preview && onComplete(preview)}>确认导入{preview && ready && <span>{preview.added.length} 条</span>}</button></div>
+    <div className="modal-actions import-actions"><button className="secondary" onClick={onClose}>取消</button><button className="primary" disabled={reading || !ready} onClick={() => preview && onComplete(preview)}>确认导入{preview && ready && <span>{preview.added.length + preview.updates.length} 条</span>}</button></div>
   </div></Modal>;
 }
 

@@ -25,8 +25,16 @@ export type Transaction = {
   relation?: RelationKind;
 };
 
+export type RecordCorrection = {
+  id: string;
+  expected: { merchant: string; category: string; note: string; evidence?: unknown[] };
+  changes: { category?: string; note?: string; evidence?: unknown[] };
+};
+
 export type ImportPreview = {
   added: Transaction[];
+  updates: RecordCorrection[];
+  conflicts: string[];
   groups: PurposeGroup[];
   duplicates: number;
   invalid: number;
@@ -35,10 +43,11 @@ export type ImportPreview = {
 };
 
 export const STORE_KEY = "koin.transactions.v1";
-export const CATEGORIES = ["餐饮", "生活", "购物", "交通", "游戏", "娱乐", "居住", "医疗", "学习", "其他"];
+export const CATEGORIES = ["餐饮", "生活", "购物", "数码", "软件服务", "交通", "游戏", "娱乐", "居住", "医疗", "学习", "其他"];
 export const CATEGORY_COLORS: Record<string, string> = {
   餐饮: "#d69178", 生活: "#7f9b8d", 购物: "#8f86ae", 交通: "#6e9e96", 游戏: "#9988ad",
   娱乐: "#c9a76b", 居住: "#7890a8", 医疗: "#c98a9a", 学习: "#9a8b7c", 其他: "#9da39f",
+  数码: "#758bb3", 软件服务: "#8c83a8",
 };
 
 const KINDS: Kind[] = ["expense", "refund", "income", "repayment", "transfer"];
@@ -294,7 +303,7 @@ export function monthlyTagThemes(items: Transaction[], groups: PurposeGroup[]) {
 
 export function readBook(value: unknown, legacyMonth?: string): { transactions: Transaction[]; groups: PurposeGroup[]; invalid: number; total: number } {
   const document = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-  if (document?.version !== undefined && (typeof document.version !== "number" || document.version > 7)) throw new Error("不支持此 JSON 版本");
+  if (document?.version !== undefined && (typeof document.version !== "number" || document.version > 8)) throw new Error("不支持此 JSON 版本");
   const rows = Array.isArray(value) ? value : document?.transactions;
   if (!Array.isArray(rows)) throw new Error("JSON 中没有 transactions 记录列表");
   const rawGroups = document?.groups ?? [];
@@ -322,6 +331,51 @@ export function readBook(value: unknown, legacyMonth?: string): { transactions: 
   return { transactions, groups, invalid: parsed.filter((item) => item === null).length, total: rows.length };
 }
 
+function readCorrections(document: unknown): RecordCorrection[] {
+  if (!document || typeof document !== "object" || !("corrections" in document)) return [];
+  if (!("version" in document) || document.version !== 8 || !Array.isArray(document.corrections)) throw new Error("定向更正文件格式无效，请使用新版 Koin");
+  const corrections = new Map<string, RecordCorrection>();
+  for (const raw of document.corrections) {
+    const expected = raw?.expected;
+    const changes = raw?.changes;
+    if (typeof raw?.id !== "string" || !raw.id.trim() || !expected || !changes || Array.isArray(expected) || Array.isArray(changes) || typeof expected !== "object" || typeof changes !== "object") throw new Error("更正记录格式无效");
+    if (["merchant", "category", "note"].some((key) => typeof expected[key] !== "string") || Object.keys(expected).some((key) => !["merchant", "category", "note", "evidence"].includes(key))) throw new Error("更正基准格式无效");
+    const keys = Object.keys(changes);
+    if (!keys.length || keys.some((key) => !["category", "note", "evidence"].includes(key)) || ("category" in changes && (typeof changes.category !== "string" || !changes.category.trim())) || ("note" in changes && typeof changes.note !== "string") || ("evidence" in changes && (!Array.isArray(changes.evidence) || !Array.isArray(expected.evidence)))) throw new Error("更正仅支持有效的类别、用途备注和来源凭证");
+    const previous = corrections.get(raw.id);
+    if (previous && JSON.stringify(previous) !== JSON.stringify(raw)) throw new Error("同一记录包含相互冲突的更正");
+    corrections.set(raw.id, raw as RecordCorrection);
+  }
+  return [...corrections.values()];
+}
+
+function correctionState(item: Transaction | undefined, correction: RecordCorrection) {
+  if (!item) return "conflict";
+  const value = (key: string) => item[key as keyof Transaction] ?? (key === "evidence" ? [] : "");
+  if (Object.entries(correction.changes).every(([key, after]) => JSON.stringify(value(key)) === JSON.stringify(after))) return "applied";
+  return Object.entries(correction.expected).every(([key, before]) => JSON.stringify(value(key)) === JSON.stringify(before)) ? "ready" : "conflict";
+}
+
+export function applyImport(existing: Transaction[], preview: ImportPreview) {
+  const updates = new Map(preview.updates.map((change) => [change.id, change]));
+  let updated = 0;
+  let conflicts = preview.conflicts.length;
+  const transactions = existing.map((item) => {
+    const correction = updates.get(item.id);
+    if (!correction) return item;
+    updates.delete(item.id);
+    const state = correctionState(item, correction);
+    if (state === "conflict") conflicts++;
+    if (state !== "ready") return item;
+    updated++;
+    return { ...item, ...correction.changes };
+  });
+  conflicts += updates.size;
+  const known = new Set(existing.map((item) => item.id));
+  const added = preview.added.filter((item) => !known.has(item.id));
+  return { transactions: [...transactions, ...added], updated, conflicts, added: added.length };
+}
+
 export function planImport(existing: Transaction[], document: unknown, existingGroups: PurposeGroup[] = []): ImportPreview {
   const parsed = readBook(document);
   const known = new Set(existing.map((item) => item.id));
@@ -332,7 +386,18 @@ export function planImport(existing: Transaction[], document: unknown, existingG
     else { added.push(item); known.add(item.id); }
   }
   validateRelations([...existing, ...added]);
-  return { added, groups: parsed.groups.filter((group) => !existingGroups.some((old) => old.id === group.id)), duplicates, invalid: parsed.invalid, months: [...new Set([...parsed.transactions.map((item) => item.date.slice(0, 7)), ...parsed.groups.map((group) => group.month)])].sort(), total: parsed.total };
+  const byId = new Map(existing.map((item) => [item.id, item]));
+  const updates: RecordCorrection[] = [];
+  const conflicts: string[] = [];
+  const corrections = readCorrections(document);
+  for (const correction of corrections) {
+    const state = correctionState(byId.get(correction.id), correction);
+    if (state === "ready") updates.push(correction);
+    else if (state === "applied") duplicates++;
+    else conflicts.push(correction.id);
+  }
+  const correctedMonths = corrections.flatMap((change) => byId.has(change.id) ? [byId.get(change.id)!.date.slice(0, 7)] : []);
+  return { added, updates, conflicts, groups: parsed.groups.filter((group) => !existingGroups.some((old) => old.id === group.id)), duplicates, invalid: parsed.invalid, months: [...new Set([...parsed.transactions.map((item) => item.date.slice(0, 7)), ...parsed.groups.map((group) => group.month), ...correctedMonths])].sort(), total: parsed.total + corrections.length };
 }
 
 export function createBook(items: Transaction[], groups: PurposeGroup[] = []) {

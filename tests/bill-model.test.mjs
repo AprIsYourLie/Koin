@@ -2,8 +2,62 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { applyMonthlyAccounting, assignGroup, contextTransactionIds, counts, createBook, deleteTransaction, detachTransactions, displayTransaction, groupsInRange, groupTransactionsByDay, linkTransactions, mergeGroups, monthEnd, monthlyPaymentSummary, netExpense, planImport, readBook, relatedTransactions, relationIndex, retainMonthlyGroups, setCounted, transactionSources } from "../app/billModel.ts";
 import { closestLedgerDate, convertGroupTags, filterTransactions, monthlyTagThemes, renameMonthlyTag, setTags } from "../app/billModel.ts";
+import { applyImport } from "../app/billModel.ts";
 
 const expense = (id, date, extra = {}) => ({ id, date, merchant: "美团", amount: 28, category: "餐饮", kind: "expense", note: "晚餐", tags: ["外卖"], counted: true, ...extra });
+
+const correction = (row, changes) => ({ id: row.id, expected: { merchant: row.merchant, category: row.category, note: row.note ?? "", ...(changes.evidence ? { evidence: row.evidence ?? [] } : {}) }, changes });
+
+test("targeted corrections preserve local tags, amounts and relations and repeat safely", () => {
+  const original = expense("a", "2026-10-02", { category: "其他", note: "奶茶", parentId: "p", relation: "attachment" });
+  const rows = [original, expense("p", "2026-10-01"), expense("untouched", "2026-09-30")];
+  const document = { version: 8, transactions: [expense("salary", "2026-10-15", { kind: "income", amount: 100 })], corrections: [correction(original, { category: "餐饮" })] };
+  const plan = planImport(rows, document);
+  assert.equal(plan.updates.length, 1);
+  const local = rows.map(row => row.id === "a" ? { ...row, tags: ["已核对"], counted: false } : row);
+  const result = applyImport(local, plan);
+  assert.equal(result.updated, 1);
+  assert.equal(result.added, 1);
+  assert.deepEqual(result.transactions[0], { ...local[0], category: "餐饮" });
+  assert.deepEqual(result.transactions[1], local[1]);
+  assert.equal(netExpense(result.transactions), netExpense(local));
+  const repeated = planImport(result.transactions, document);
+  assert.equal(repeated.updates.length, 0);
+  assert.equal(repeated.added.length, 0);
+  assert.equal(repeated.conflicts.length, 0);
+  assert.deepEqual(applyImport(result.transactions, repeated).transactions, result.transactions);
+});
+
+test("corrections skip newer local names or categories and recheck at confirmation", () => {
+  const row = expense("a", "2026-10-01", { category: "其他" });
+  const document = { version: 8, transactions: [], corrections: [correction(row, { category: "餐饮" })] };
+  const plan = planImport([row], document);
+  for (const changed of [{ ...row, note: "实际是游戏" }, { ...row, merchant: "新商户" }, { ...row, category: "游戏" }]) {
+    assert.equal(planImport([changed], document).conflicts.length, 1);
+    const result = applyImport([changed], plan);
+    assert.equal(result.updated, 0);
+    assert.equal(result.conflicts, 1);
+    assert.deepEqual(result.transactions, [changed]);
+  }
+  assert.equal(planImport([], document).conflicts.length, 1);
+});
+
+test("bank evidence corrections are idempotent and unapproved or malformed fields are rejected", () => {
+  const row = expense("a", "2026-10-15", { kind: "repayment", counted: false, evidence: [{ source: "支付宝" }] });
+  const patch = correction(row, { evidence: [...row.evidence, { source: "建设银行", sourceRow: 6 }] });
+  const document = { version: 8, transactions: [], corrections: [patch, patch] };
+  const plan = planImport([row], document);
+  assert.equal(plan.updates.length, 1);
+  const updated = applyImport([row], plan).transactions;
+  assert.deepEqual(updated[0].evidence, patch.changes.evidence);
+  assert.deepEqual(updated[0], { ...row, evidence: patch.changes.evidence });
+  assert.equal(planImport(updated, document).updates.length, 0);
+  for (const changes of [{ amount: 9 }, { tags: [] }, { counted: true }, { category: "" }, { evidence: "bad" }, { note: null }, {}]) {
+    assert.throws(() => planImport([row], { version: 8, transactions: [], corrections: [correction(row, changes)] }), /更正/);
+  }
+  assert.throws(() => planImport([row], { ...document, version: 7 }), /更正/);
+  assert.throws(() => planImport([row], { ...document, corrections: [patch, correction(row, { category: "生活" })] }), /更正/);
+});
 
 test("monthly themes isolate same-name totals, refunds, excluded records and empty themes", () => {
   const rows = [expense("sept", "2026-09-30", { amount: 100, tags: ["厨具", "厨具"] }), expense("refund", "2026-09-30", { amount: 20, kind: "refund", tags: ["厨具"] }), expense("excluded", "2026-09-30", { counted: false, tags: ["厨具"] }), expense("oct", "2026-10-01", { amount: 50, tags: ["厨具", "旅行"] })];

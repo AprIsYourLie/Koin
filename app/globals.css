@@ -165,6 +165,13 @@ main { min-width:0; }
 .ledger-fold>span:first-child { width:1em; color:var(--muted); text-align:center; }
 .ledger-fold:hover { color:var(--accent-dark); }
 .day-heading { flex-wrap:wrap; align-items:center; }
+.correction-preview { margin-top:14px; padding:12px; border:1px solid var(--line); border-radius:10px; font-size:.8125rem; }
+.correction-preview summary { cursor:pointer; font-weight:700; }
+.correction-preview p { margin-top:8px; color:var(--muted); }
+.correction-preview ul { max-height:220px; overflow:auto; padding-left:20px; }
+.correction-preview li { margin:9px 0; overflow-wrap:anywhere; }
+.correction-preview li span { display:block; }
+.correction-conflicts { border-color:#e2c8a5; }
 .month-context { position:sticky; top:calc(var(--topbar-height,84px) + var(--detail-tools-height,60px)); z-index:3; background:var(--paper); border-top:1px solid #d4dfd6; border-bottom:1px solid var(--line); }
 .month-heading { min-height:44px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px 10px; padding:10px 12px; }
 .month-heading h2 { font-size:1rem; }
