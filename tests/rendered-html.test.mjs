@@ -17,7 +17,10 @@ test("shows the three-page JSON workflow", async () => {
   assert.match(app, /label="数据"/);
   assert.match(app, /导入 Koin JSON/);
   assert.match(app, /导出整理后的 JSON/);
-  assert.match(app, /勾选当前结果/);
+  assert.match(app, /全选当前结果/);
+  assert.match(app, /全不选/);
+  assert.match(app, /aria-label="批量添加标签"/);
+  assert.match(app, /aria-label="批量移除标签"/);
   assert.match(app, /商家累计/);
   assert.match(app, /标签排行/);
   assert.doesNotMatch(app, /XLSX|parseMatrix|自动关联|导出 CSV|消费整理/);

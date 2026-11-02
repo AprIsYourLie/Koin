@@ -50,6 +50,14 @@ test("tag edits preserve other tags and isolate monthly theme rename and removal
   assert.deepEqual(rows[0].tags, ["外卖"]);
 });
 
+test("bulk tag removal preserves other tags, unselected records and accounting data", () => {
+  const rows = [expense("a", "2026-10-01", { tags: ["待补充商品", "旅行"], parentId: "b", relation: "followup" }), expense("b", "2026-10-02", { tags: ["待补充商品", "设备更新"], counted: false }), expense("c", "2026-09-30", { tags: ["待补充商品"] })];
+  const changed = setTags(rows, ["a", "b"], "待补充商品", true);
+  assert.deepEqual(changed, [{ ...rows[0], tags: ["旅行"] }, { ...rows[1], tags: ["设备更新"] }, rows[2]]);
+  assert.deepEqual(rows[0].tags, ["待补充商品", "旅行"]);
+  assert.equal(netExpense(changed), netExpense(rows));
+});
+
 test("daily ranges and confirmed search combine tags, sources, refunds and excluded records", () => {
   const rows = [expense("before", "2026-09-29"), expense("pan", "2026-09-30", { amount: 100, note: "炒锅", tags: ["厨具"], source: "支付宝" }), expense("refund", "2026-10-01", { kind: "refund", amount: 20, tags: ["厨具"], source: "支付宝" }), expense("excluded", "2026-10-01", { counted: false, tags: ["厨具"], source: "支付宝" }), expense("after", "2026-10-02")];
   const range = filterTransactions(rows, { start: "2026-09-30", end: "2026-10-01", tag: "厨具", source: "支付宝" });

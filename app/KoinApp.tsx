@@ -382,8 +382,8 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
     return !name || item.tags?.includes(name);
   }).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id)), [globallyFiltered, monthTags]);
   const selectedItems = items.filter((item) => selected.has(item.id));
+  const selectedTags = [...new Set(selectedItems.flatMap((item) => item.tags ?? []))].sort();
   const themeMonth = groupMonth || (scope === "month" ? month : scope === "day" ? day.slice(0, 7) : scope === "range" ? start.slice(0, 7) : selectedItems[0]?.date.slice(0, 7) || month);
-  const allVisibleSelected = visible.length > 0 && visible.every((item) => selected.has(item.id));
   const timelineMonths = useMemo(() => [...monthlyRecords.keys()].sort().reverse(), [monthlyRecords]);
   const firstTimelineMonth = timelineMonths[0];
   const canExclude = selectedItems.some(counts);
@@ -570,9 +570,7 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   function toggle(id: string) {
     setSelected((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   }
-  function toggleVisible() {
-    setSelected((current) => { const next = new Set(current); for (const item of visible) if (allVisibleSelected) next.delete(item.id); else next.add(item.id); return next; });
-  }
+
   function saveGroup(event: FormEvent) {
     event.preventDefault();
     const name = groupName.trim();
@@ -590,12 +588,9 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   function batchAction(action: string) {
     const ids = selectedItems.map((item) => item.id);
     if (!ids.length) return;
-    if (action.startsWith("tag:")) onTag(ids, action.slice(4));
-    else if (action === "remove-tag" && currentTheme) onTag(ids, currentTheme, true);
-    else if (action === "exclude") onCounted(ids, false);
+    if (action === "exclude") onCounted(ids, false);
     else if (action === "restore") onCounted(ids, true);
     else if (action === "monthly") setLinkRequest({ ids, parentId: "", relation: "monthly" });
-    else if (action === "clear") setSelected(new Set());
   }
   function drop(event: DragEvent, name: string) {
     event.preventDefault(); setDragOver(null);
@@ -694,19 +689,19 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
         </div>
         <section className="selection-tools" aria-label="勾选与批量操作">
           <div className="selection-total" title="退款扣除，不计入按 0 元；手动计入的还款、转账按支出"><span>已选 {selectedItems.length} 条</span><strong>¥{yuan(netExpense(selectedItems))}</strong></div>
+          <button className="secondary" disabled={!visible.length} title="只选中当前筛选结果，取消其他勾选" onClick={() => setSelected(new Set(visible.map((item) => item.id)))}>全选当前结果</button>
+          <button className="secondary" disabled={!selectedItems.length} onClick={() => setSelected(new Set())}>全不选</button>
+          <select aria-label="批量添加标签" value="" disabled={!selectedItems.length || !tags.length} onChange={(event) => onTag(selectedItems.map((item) => item.id), event.target.value)}><option value="">添加标签…</option>{tags.map((name) => <option value={name} key={name}>{name}</option>)}</select>
+          <select aria-label="批量移除标签" title="只移除已勾选账单上的指定标签，保留其他标签和账单" value="" disabled={!selectedTags.length} onChange={(event) => onTag(selectedItems.map((item) => item.id), event.target.value, true)}><option value="">移除标签…</option>{selectedTags.map((name) => <option value={name} key={name}>{name}</option>)}</select>
           <select aria-label="批量操作" value="" disabled={!selectedItems.length} onChange={(event) => batchAction(event.target.value)}>
-            <option value="">批量操作…</option>
-            <optgroup label="添加标签">{tags.map((name) => <option value={`tag:${name}`} key={name}>#{name}</option>)}</optgroup>
-            {currentTheme && <option value="remove-tag">移除当前标签</option>}
+            <option value="">其他操作…</option>
             <optgroup label="统计与关联"><option value="monthly" disabled={selectedItems.some((item) => item.kind === "income")}>归入月付…</option><option value="exclude" disabled={!canExclude}>设为不计入</option><option value="restore" disabled={!canRestore}>恢复计入</option></optgroup>
-            <option value="clear">清空勾选</option>
           </select>
-          <button className="secondary" disabled={!visible.length} onClick={toggleVisible}>{allVisibleSelected ? "取消当前全选" : "勾选当前结果"}</button>
         </section>
       </div>
-      <div className="filter-summary"><span title={query ? `搜索条件：${query}` : undefined}>{monthlyOnly ? "月付账单 · " : ""}{visible.length} 条 · 净消费 ¥{yuan(netExpense(visible))}</span>{(query || filterCount > 0 || hasMonthFilter) && <button onClick={() => { setQuery(""); setCategory(""); setMerchant(""); setTag(""); setSource(""); setMonthTags({}); }}>清除筛选</button>}{!validRange && <span role="alert">请选择有效的日期范围</span>}{dateMessage && <span role="status">{dateMessage}</span>}</div>
+      <div className="filter-summary"><span title={query ? `搜索条件：${query}` : undefined}>{monthlyOnly ? "月付账单 · " : ""}{visible.length} 条 · 净消费 ¥{yuan(netExpense(visible))}</span>{(query || filterCount > 0 || hasMonthFilter) && <button onClick={() => { setQuery(""); setCategory(""); setMerchant(""); setTag(""); setSource(""); setMonthTags({}); setSelected(new Set()); }}>清除筛选</button>}{!validRange && <span role="alert">请选择有效的日期范围</span>}{dateMessage && <span role="status">{dateMessage}</span>}</div>
     </section>
-    {toolPanel === "group" && <Modal title={editingGroup ? "标签改名" : "新建标签"} onClose={() => setToolPanel(null)}><form className="editor-form" onSubmit={saveGroup}>{!editingGroup && <label>主题月份<input aria-label="标签主题月份" type="month" value={themeMonth} onInput={(event) => setGroupMonth(event.currentTarget.value)} onChange={(event) => setGroupMonth(event.target.value)} /></label>}<label>标签名称<input aria-label="标签名称" maxLength={80} placeholder="例如：厨具购买" value={groupName} onChange={(event) => { setGroupName(event.target.value); setGroupError(""); }} /></label><p className="group-hint">{selectedItems.length && !editingGroup ? `创建后标记已选的 ${selectedItems.length} 条账单；` : ""}账单保留在日期列表，一笔可有多个标签。</p>{groupError && <p className="import-error" role="alert">{groupError}</p>}<div className="modal-actions"><button className="secondary" type="button" onClick={() => setToolPanel(null)}>取消</button><button className="primary" type="submit">{editingGroup ? "保存名称" : selectedItems.length ? "创建并标记已选" : "创建标签"}</button></div></form></Modal>}
+    {toolPanel === "group" && <Modal title={editingGroup ? "标签改名" : "新建标签"} onClose={() => setToolPanel(null)}><form className="editor-form" onSubmit={saveGroup}>{!editingGroup && <label>主题月份<input aria-label="标签主题月份" type="month" value={themeMonth} onInput={(event) => setGroupMonth(event.currentTarget.value)} onChange={(event) => setGroupMonth(event.target.value)} /></label>}<label>标签名称<input aria-label="标签名称" maxLength={80} placeholder="例如：国庆旅行、搬家" value={groupName} onChange={(event) => { setGroupName(event.target.value); setGroupError(""); }} /></label><p className="group-hint">{selectedItems.length && !editingGroup ? `创建后标记已选的 ${selectedItems.length} 条账单；` : ""}分类记录钱花在哪；标签只标记旅行、搬家等主题，可不填。</p>{groupError && <p className="import-error" role="alert">{groupError}</p>}<div className="modal-actions"><button className="secondary" type="button" onClick={() => setToolPanel(null)}>取消</button><button className="primary" type="submit">{editingGroup ? "保存名称" : selectedItems.length ? "创建并标记已选" : "创建标签"}</button></div></form></Modal>}
     {toolPanel === "manage" && <Modal title="管理标签" onClose={() => setToolPanel(null)}><div className="theme-manager"><strong>#{managedTheme.name}</strong><p className="group-hint">按月管理主题；改名或移除只影响对应月份的同名标签，账单会保留。</p>{visibleGroups.filter((group) => group.name === managedTheme.name && group.month === managedTheme.month).map((group) => <div className="theme-management" key={group.id}><span>{formatMonth(group.month)}</span><button className="secondary" onClick={() => { setEditingGroup(group.id); setGroupName(group.name); setGroupError(""); setToolPanel("group"); }}>改名</button><button className="secondary" onClick={() => onGroupDelete(group.id)}>删除标签</button></div>)}</div></Modal>}
     {visible.length > 0 && <span className="screen-reader-only" aria-label="当前浏览日期">{activeDate || visible[0].date}</span>}
     <div className="bill-timeline" ref={timeline}>{timelineMonths.map((timelineMonth) => {
@@ -782,7 +777,7 @@ function BillRow({ item, selected, movingIds, dropRecordId, onToggle, onEdit, on
       suppressClick.current = false;
     }} onPointerDown={(event) => { suppressClick.current = false; onPointerStart(event, item); }} onPointerMove={onPointerMove} onPointerUp={(event) => { suppressClick.current = onPointerFinish(event); }} onPointerCancel={(event) => { suppressClick.current = onPointerFinish(event, true); }}>
       <span className="drag-handle" aria-hidden="true">⠿</span>
-      <span className="row-check" aria-hidden="true">{selected ? "✓" : ""}</span>
+      <span className="row-check" aria-hidden="true">{selected && <svg width="14" height="14" viewBox="0 0 16 16" fill="none" focusable="false"><path d="M3 8 6 11 13 4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}</span>
       <span className="detail-content">
         <span className="category-icon" style={{ color: CATEGORY_COLORS[item.category] ?? CATEGORY_COLORS.其他 }}>{initials(item.category)}</span>
         <span className="transaction-main"><strong>{display.title}</strong><small>{display.merchant ? `${display.merchant} · ` : ""}{item.category} · {KIND_NAMES[item.kind]}{!counts(item) ? " · 不计入" : ""}</small><small className="transaction-source" title={`来源：${sources}`}>来源：{sources}</small>{item.tags?.length ? <span className="tag-list">{item.tags.map((name) => <em key={name}>#{name}</em>)}</span> : null}</span>
@@ -899,7 +894,7 @@ function Editor({ initial, month, onClose, onSave, onDelete }: { initial: Transa
     event.preventDefault();
     onSave({ ...form, merchant: form.merchant.trim(), tags: [...new Set(tags.split(/[、,，#\s]+/).map((item) => item.trim()).filter(Boolean))], counted: counts(form) });
   }
-  return <Modal title={initial ? "编辑记录" : "补记一笔"} onClose={onClose}><form className="editor-form" onSubmit={submit}><div className="form-grid"><label>日期<input type="date" required value={form.date} onChange={(event) => change("date", event.target.value)} /></label><label>金额（元）<input type="number" required min="0.01" step="0.01" value={form.amount || ""} onChange={(event) => change("amount", Number(event.target.value))} /></label><label>类型<select value={form.kind} onChange={(event) => { const kind = event.target.value as Kind; setForm((current) => ({ ...current, kind, counted: kind === "repayment" || kind === "transfer" ? false : current.kind === "repayment" || current.kind === "transfer" ? true : current.counted })); }}>{(Object.keys(KIND_NAMES) as Kind[]).map((kind) => <option value={kind} key={kind}>{KIND_NAMES[kind]}</option>)}</select></label><label>分类<select value={form.category} onChange={(event) => change("category", event.target.value)}>{[...new Set([...CATEGORIES, form.category])].map((name) => <option key={name}>{name}</option>)}</select></label></div><label>商家<input required value={form.merchant} onChange={(event) => change("merchant", event.target.value)} placeholder="例如：美团" /></label><label>商品或用途<input value={form.note ?? ""} onChange={(event) => change("note", event.target.value)} placeholder="例如：晚餐" /></label><label>标签<input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="例如：外卖、聚餐" /></label><label className="counted-toggle"><input type="checkbox" checked={counts(form)} onChange={(event) => change("counted", event.target.checked)} />计入统计</label><div className="modal-actions">{onDelete && <button type="button" className="danger-button" onClick={onDelete}>删除</button>}<button type="button" className="secondary" onClick={onClose}>取消</button><button type="submit" className="primary">保存</button></div></form></Modal>;
+  return <Modal title={initial ? "编辑记录" : "补记一笔"} onClose={onClose}><form className="editor-form" onSubmit={submit}><div className="form-grid"><label>日期<input type="date" required value={form.date} onChange={(event) => change("date", event.target.value)} /></label><label>金额（元）<input type="number" required min="0.01" step="0.01" value={form.amount || ""} onChange={(event) => change("amount", Number(event.target.value))} /></label><label>类型<select value={form.kind} onChange={(event) => { const kind = event.target.value as Kind; setForm((current) => ({ ...current, kind, counted: kind === "repayment" || kind === "transfer" ? false : current.kind === "repayment" || current.kind === "transfer" ? true : current.counted })); }}>{(Object.keys(KIND_NAMES) as Kind[]).map((kind) => <option value={kind} key={kind}>{KIND_NAMES[kind]}</option>)}</select></label><label>分类<select value={form.category} onChange={(event) => change("category", event.target.value)}>{[...new Set([...CATEGORIES, form.category])].map((name) => <option key={name}>{name}</option>)}</select></label></div><label>商家<input required value={form.merchant} onChange={(event) => change("merchant", event.target.value)} placeholder="例如：美团" /></label><label>商品或用途<input value={form.note ?? ""} onChange={(event) => change("note", event.target.value)} placeholder="例如：晚餐" /></label><label>主题标签（选填）<input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="例如：国庆旅行、设备更新" /></label><label className="counted-toggle"><input type="checkbox" checked={counts(form)} onChange={(event) => change("counted", event.target.checked)} />计入统计</label><div className="modal-actions">{onDelete && <button type="button" className="danger-button" onClick={onDelete}>删除</button>}<button type="button" className="secondary" onClick={onClose}>取消</button><button type="submit" className="primary">保存</button></div></form></Modal>;
 }
 
 function Modal({ title, className = "", onClose, children }: { title: string; className?: string; onClose: () => void; children: React.ReactNode }) {

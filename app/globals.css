@@ -244,7 +244,7 @@ main { min-width:0; }
 .is-excluded .transaction-main strong { text-decoration:line-through; text-decoration-thickness:1px; }
 .is-excluded .detail-select,.is-excluded .transaction-main small,.is-excluded .detail-content>b,.is-excluded .category-icon,.is-excluded .tag-list em { color:var(--muted)!important; }
 .is-excluded .tag-list em { background:#f1f3f1; }
-.row-check { width:20px; height:20px; border:1.5px solid #bccbbf; border-radius:5px; display:grid; place-items:center; background:#fff; color:#fff; font-size:0.875rem; font-weight:700; }
+.row-check { width:20px; height:20px; border:1.5px solid #bccbbf; border-radius:5px; display:grid; place-items:center; background:#fff; color:#fff; line-height:1; }
 .is-selected .row-check { border-color:var(--accent); background:var(--accent); }
 .detail-content { width:100%; min-width:0; display:grid; grid-template-columns:35px minmax(0,1fr) auto; align-items:center; gap:10px; text-align:left; }
 .transaction-main .transaction-source { color:#587a69; white-space:normal; line-height:1.4; }
