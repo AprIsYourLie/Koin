@@ -327,6 +327,8 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   const [activeDate, setActiveDate] = useState("");
   const [dateMessage, setDateMessage] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [collapsedMonths, setCollapsedMonths] = useState<Set<string>>(new Set());
+  const [collapsedDays, setCollapsedDays] = useState<Set<string>>(new Set());
   const [expandedRelations, setExpandedRelations] = useState<Set<string>>(new Set());
   const [linkRequest, setLinkRequest] = useState<{ ids: string[]; parentId: string; relation?: RelationKind } | null>(null);
   const [revealId, setRevealId] = useState<string | null>(null);
@@ -430,6 +432,8 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   function revealRecord(id: string) {
     const item = relations.byId.get(id);
     if (!item) return;
+    setCollapsedMonths((old) => { const next = new Set(old); next.delete(item.date.slice(0, 7)); return next; });
+    setCollapsedDays((old) => { const next = new Set(old); next.delete(item.date); return next; });
     const ancestors: Transaction[] = [];
     let parent = item.parentId ? relations.byId.get(item.parentId) : undefined;
     while (parent) { ancestors.push(parent); parent = parent.parentId ? relations.byId.get(parent.parentId) : undefined; }
@@ -507,6 +511,11 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
     if (!jumpDate) return;
     const frame = requestAnimationFrame(() => {
     const located = closestLedgerDate(visible.map((item) => item.date), jumpDate);
+    if (located && (collapsedMonths.has(located.slice(0, 7)) || collapsedDays.has(located))) {
+      setCollapsedMonths((old) => { const next = new Set(old); next.delete(located.slice(0, 7)); return next; });
+      setCollapsedDays((old) => { const next = new Set(old); next.delete(located); return next; });
+      return;
+    }
     const target = [...(timeline.current?.querySelectorAll<HTMLElement>("[data-date]") ?? [])].find((row) => row.dataset.date === located);
     if (target && located) {
       userScrolling.current = false;
@@ -520,7 +529,7 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
     setJumpDate(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [jumpDate, visible, onMonthVisible]);
+  }, [jumpDate, visible, onMonthVisible, collapsedMonths, collapsedDays]);
 
   useEffect(() => {
     let frame = 0;
@@ -570,7 +579,17 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   function toggle(id: string) {
     setSelected((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   }
-
+  function scrollToFoldTarget(target: HTMLElement | null) {
+    if (!target) return;
+    userScrolling.current = false;
+    requestAnimationFrame(() => {
+      if (!target.isConnected) return;
+      const offset = target.matches(".day-group") ? ledgerHeaderOffset(target) : (document.querySelector(".topbar")?.getBoundingClientRect().height ?? 84) + (searchTools.current?.getBoundingClientRect().height ?? 0) + 8;
+      window.scrollTo({ top: Math.max(0, window.scrollY + target.getBoundingClientRect().top - offset), behavior: "auto" });
+      const targetMonth = target.dataset.month ?? target.dataset.date?.slice(0, 7) ?? firstTimelineMonth;
+      if (scope === "all" && targetMonth) { visibleMonth.current = targetMonth; onMonthVisible(targetMonth); }
+    });
+  }
   function saveGroup(event: FormEvent) {
     event.preventDefault();
     const name = groupName.trim();
@@ -679,6 +698,7 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
       <div id="detail-filter-options" className="tool-options" hidden={toolPanel !== "filters"}><div className="filters"><select aria-label="筛选来源" value={source} onChange={(event) => setSource(event.target.value)}><option value="">全部来源</option>{sources.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="筛选分类" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">全部分类</option>{categories.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="筛选商家" value={merchant} onChange={(event) => setMerchant(event.target.value)}><option value="">全部商家</option>{merchants.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="筛选标签" value={tag} onChange={(event) => setTag(event.target.value)}><option value="">全部标签</option>{tags.map((item) => <option key={item}>{item}</option>)}</select></div></div>
       <div className="detail-utility">
         <div className="date-tools">
+          <select aria-label="折叠明细" value="" onChange={(event) => { const mode = event.target.value; scrollToFoldTarget(timeline.current); setCollapsedMonths(new Set(mode === "month" ? timelineMonths : [])); setCollapsedDays(new Set(mode === "day" ? visible.map((item) => item.date) : [])); }}><option value="">折叠明细…</option><option value="day">按天折叠</option><option value="month">按月折叠</option><option value="expand">全部展开</option></select>
           <select aria-label="查看日期范围" value={scope} onChange={(event) => { setScope(event.target.value as typeof scope); setDateMessage(""); }}><option value="all">连续浏览</option><option value="month">当前月份</option><option value="day">指定日期</option><option value="range">日期范围</option></select>
           {scope === "range" ? <><input aria-label="查看起始日期" type="date" value={start} onInput={(event) => setStart(event.currentTarget.value)} onChange={(event) => setStart(event.target.value)} /><span>至</span><input aria-label="查看结束日期" type="date" value={end} onInput={(event) => setEnd(event.currentTarget.value)} onChange={(event) => setEnd(event.target.value)} /></> : <input aria-label={scope === "day" ? "查看日期" : "定位日期"} title={scope === "day" ? "查看指定日期" : "选择要定位的日期"} type="date" value={day} onInput={(event) => { setDay(event.currentTarget.value); setDateMessage(""); }} onChange={(event) => { setDay(event.target.value); setDateMessage(""); }} />}
           {scope !== "day" && scope !== "range" && <button className="secondary" disabled={!day} onClick={() => { setScope("all"); setJumpDate(day); }}>定位</button>}
@@ -708,16 +728,17 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
       const allMonthly = monthlyRecords.get(timelineMonth) ?? [];
       const monthlyTag = monthTags[timelineMonth] ?? "";
       const monthly = allMonthly.filter((item) => !monthlyTag || item.tags?.includes(monthlyTag)).sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
-      return <section className="month-ledger" key={timelineMonth} data-month={timelineMonth} aria-label={formatMonth(timelineMonth) + "账单"}>
+      const collapsed = collapsedMonths.has(timelineMonth);
+      return <section className={`month-ledger${collapsed ? " is-collapsed" : ""}`} key={timelineMonth} data-month={timelineMonth} aria-label={formatMonth(timelineMonth) + "账单"}>
         <div className="month-context">
-          <div className="month-heading"><h2>{formatMonth(timelineMonth)}</h2><span>{monthly.length} 笔 · 净消费 ¥{yuan(netExpense(monthly))}</span></div>
-          <section className="tag-themes" aria-label={formatMonth(timelineMonth) + "标签"}>
+          <div className="month-heading"><h2><button className="ledger-fold" aria-expanded={!collapsed} aria-controls={`month-records-${timelineMonth}`} aria-label={`${collapsed ? "展开" : "收起"} ${formatMonth(timelineMonth)}账单`} onClick={(event) => { scrollToFoldTarget(event.currentTarget.closest<HTMLElement>(".month-ledger")); setCollapsedMonths((old) => { const next = new Set(old); if (collapsed) next.delete(timelineMonth); else next.add(timelineMonth); return next; }); }}><span aria-hidden="true">{collapsed ? "▸" : "▾"}</span>{formatMonth(timelineMonth)}</button></h2><span>{monthly.length} 笔 · 净消费 ¥{yuan(netExpense(monthly))}</span></div>
+          {!collapsed && <section className="tag-themes" aria-label={formatMonth(timelineMonth) + "标签"}>
             <div className="theme-strip"><button className="theme-chip" aria-pressed={!monthlyTag} onClick={() => setMonthTags((old) => ({ ...old, [timelineMonth]: "" }))}><strong>全部</strong><span>{allMonthly.length} 条 · ¥{yuan(netExpense(allMonthly))}</span></button>{(tagSummaries.get(timelineMonth) ?? []).map((theme) => <button key={theme.name} data-tag-name={theme.name} title={`#${theme.name} · ${theme.count} 条 · 净消费 ¥${yuan(theme.total)}；只筛选本月，拖入账单添加标签`} className={"theme-chip" + (dragOver === theme.name ? " drag-over" : "")} aria-pressed={monthlyTag === theme.name} onClick={() => setMonthTags((old) => ({ ...old, [timelineMonth]: monthlyTag === theme.name ? "" : theme.name }))} onDragOver={(event) => { if (event.dataTransfer.types.includes("application/x-koin-transactions")) { event.preventDefault(); setDragOver(theme.name); } }} onDragLeave={() => setDragOver(null)} onDrop={(event) => drop(event, theme.name)}><strong>#{theme.name}</strong><span>{theme.count} · ¥{yuan(theme.total)}</span></button>)}</div>
             <button className="month-tag-action" aria-label={formatMonth(timelineMonth) + "新建标签"} title="在这个月新建标签" onClick={() => { setEditingGroup(null); setGroupName(""); setGroupMonth(timelineMonth); setGroupError(""); setToolPanel("group"); }}>＋</button>
             {monthlyTag && visibleGroups.some((group) => group.month === timelineMonth && group.name === monthlyTag) && <button className="month-tag-action" aria-label={formatMonth(timelineMonth) + "管理标签"} title="管理选中的本月标签" onClick={() => { setManagedTheme({ month: timelineMonth, name: monthlyTag }); setToolPanel("manage"); }}>⋯</button>}
-          </section>
+          </section>}
         </div>
-        <section className="panel day-list">{monthly.length ? <BillRows records={monthly} {...rowProps} /> : <p className="month-empty">这个月没有匹配的账单，点击“全部”查看。</p>}</section>
+        <section id={`month-records-${timelineMonth}`} className="panel day-list" hidden={collapsed}>{!collapsed && (monthly.length ? <BillRows records={monthly} collapsedDays={collapsedDays} onToggleDay={(date) => { scrollToFoldTarget(timeline.current?.querySelector<HTMLElement>(`[data-date="${date}"]`) ?? null); setCollapsedDays((old) => { const next = new Set(old); if (next.has(date)) next.delete(date); else next.add(date); return next; }); }} {...rowProps} /> : <p className="month-empty">这个月没有匹配的账单，点击“全部”查看。</p>)}</section>
       </section>;
     })}{!timelineMonths.length && <section className="panel empty-state"><h2>当前没有匹配账单</h2><p>调整日期、标签或搜索条件后查看。</p></section>}</div>
   </div>;
@@ -736,8 +757,8 @@ type BillRowActions = {
   onContextMenu: (event: MouseEvent<HTMLDivElement>, item: Transaction) => void;
 };
 
-function BillRows({ records, selected, ...actions }: BillRowActions & {
-  records: Transaction[]; selected: Set<string>;
+function BillRows({ records, selected, collapsedDays, onToggleDay, ...actions }: BillRowActions & {
+  records: Transaction[]; selected: Set<string>; collapsedDays: Set<string>; onToggleDay: (date: string) => void;
 }) {
     const recordIds = new Set(records.map((item) => item.id));
     const roots = records.filter((item) => {
@@ -745,8 +766,8 @@ function BillRows({ records, selected, ...actions }: BillRowActions & {
       return !parent || parent.date !== item.date || !recordIds.has(parent.id);
     });
     return groupTransactionsByDay(roots).map(({ date, records: daily }) => <div className="day-group" data-date={date} key={date}>
-      <div className="day-heading"><strong>{date}</strong><span>净消费 ¥{yuan(netExpense(records.filter((item) => item.date === date)))}</span></div>
-      {daily.map((item) => <BillEntry key={item.id} item={item} selected={selected} {...actions} />)}
+      <div className="day-heading"><button className="ledger-fold" aria-expanded={!collapsedDays.has(date)} aria-controls={`day-records-${date}`} aria-label={`${collapsedDays.has(date) ? "展开" : "收起"} ${date}账单`} onClick={() => onToggleDay(date)}><span aria-hidden="true">{collapsedDays.has(date) ? "▸" : "▾"}</span><strong>{date}</strong></button><span>{records.filter((item) => item.date === date).length} 笔 · 净消费 ¥{yuan(netExpense(records.filter((item) => item.date === date)))}</span></div>
+      <div id={`day-records-${date}`} hidden={collapsedDays.has(date)}>{!collapsedDays.has(date) && daily.map((item) => <BillEntry key={item.id} item={item} selected={selected} {...actions} />)}</div>
     </div>);
 
 }
