@@ -7,7 +7,7 @@ import {
 } from "./billModel";
 
 type View = "overview" | "details" | "data";
-type DetailFilter = { category?: string; merchant?: string; tag?: string };
+type DetailFilter = { category?: string; merchant?: string; tag?: string; day?: string; month?: string };
 
 const KIND_NAMES: Record<Kind, string> = { expense: "支出", refund: "退款", income: "收入", repayment: "还款", transfer: "转账" };
 const RELATION_NAMES: Record<RelationKind, string> = { followup: "后续", attachment: "附属", monthly: "月付明细" };
@@ -128,8 +128,10 @@ export default function KoinApp() {
   const current = useMemo(() => monthItems(transactions, month), [transactions, month]);
 
   function openDetails(filter: DetailFilter = {}) {
+    if (filter.day || filter.month) setMonth(filter.day?.slice(0, 7) ?? filter.month!);
     setDetailFilter(filter);
     setView("details");
+    window.scrollTo({ top: 0, behavior: "auto" });
   }
 
   function save(item: Transaction) {
@@ -181,8 +183,8 @@ export default function KoinApp() {
       </header>
 
       <div className="content">
-        {view === "overview" && <Overview current={current} all={transactions} month={month} onImport={() => setImportOpen(true)} onDetails={openDetails} />}
-        {view === "details" && <Details monthlyMode={monthlyMode} items={transactions} groups={groups} month={month} onMonthVisible={setMonth} initialFilter={detailFilter} onEdit={setEditing} onAdd={() => setEditing(null)} onCounted={(ids, counted) => {
+        {view === "overview" && <Overview current={current} all={transactions} month={month} onImport={() => setImportOpen(true)} onDetails={(filter = {}) => openDetails({ month, ...filter })} />}
+        {view === "details" && <Details key={JSON.stringify(detailFilter)} monthlyMode={monthlyMode} items={transactions} groups={groups} month={month} onMonthVisible={setMonth} initialFilter={detailFilter} onEdit={setEditing} onAdd={() => setEditing(null)} onCounted={(ids, counted) => {
           setTransactions((old) => setCounted(old, ids, counted));
           setToast(counted ? "已恢复计入统计" : "已设为不计入统计");
         }} onLink={(ids, parentId, relation) => {
@@ -254,10 +256,10 @@ function Overview({ current, all, month, onImport, onDetails }: { current: Trans
     {!all.length && <section className="empty-state"><h2>从整理好的账单开始</h2><p>把原始账单发给我，确认疑问后导入我生成的 Koin JSON。</p><button className="primary" onClick={onImport}>导入 JSON</button></section>}
     <div className="summary-cards"><div><span>消费</span><strong>¥{yuan(expenses.reduce((sum, item) => sum + item.amount, 0))}</strong></div><div><span>退款</span><strong>¥{yuan(refundTotal)}</strong></div><div><span>收入</span><strong>¥{yuan(incomeTotal)}</strong></div></div>
     <div className="dashboard-grid">
-      <section className="panel"><PanelTitle title="每日消费" subtitle="本月每天的净消费" /><div className="daily-bars">{daily.map((item) => <div key={item.date} title={`${item.date} · ¥${yuan(item.amount)}`}><i style={{ height: `${Math.max(3, Math.max(0, item.amount) / maxDay * 100)}%` }} /></div>)}</div><div className="chart-axis"><span>1 日</span><span>{days.length} 日</span></div></section>
+      <section className="panel"><PanelTitle title="每日消费" subtitle="点击柱形查看当天明细" /><div className="daily-bars">{daily.map((item) => <button key={item.date} title={`${item.date} · ¥${yuan(item.amount)}`} aria-label={`查看 ${item.date} 的消费明细，净消费 ¥${yuan(item.amount)}`} onClick={() => onDetails({ day: item.date })}><i style={{ height: `${Math.max(3, Math.max(0, item.amount) / maxDay * 100)}%` }} /></button>)}</div><div className="chart-axis"><span>1 日</span><span>{days.length} 日</span></div></section>
       <section className="panel"><PanelTitle title="分类占比" subtitle="点击分类查看消费" />{categories.length ? <div className="category-chart"><div className="donut" style={{ background: `conic-gradient(${stops})` }}><div>¥{yuan(spent)}</div></div><div className="category-legend">{categories.slice(0, 6).map((item) => <button key={item.label} onClick={() => onDetails({ category: item.label })}><i style={{ background: CATEGORY_COLORS[item.label] ?? CATEGORY_COLORS.其他 }} /><span>{item.label}</span><b>¥{yuan(item.amount)}</b></button>)}</div></div> : <p className="small-empty">这个月还没有消费</p>}</section>
     </div>
-    <section className="panel trend-panel"><PanelTitle title="近 12 个月" subtitle="从当前月份向前查看消费变化" /><div className="monthly-bars">{monthly.map((item) => <div key={item.key} title={`${formatMonth(item.key)} · ¥${yuan(item.amount)}`}><span>¥{yuan(item.amount)}</span><div><i style={{ height: `${Math.max(3, Math.max(0, item.amount) / maxMonth * 100)}%` }} /></div><small>{Number(item.key.slice(5))} 月</small></div>)}</div></section>
+    <section className="panel trend-panel"><PanelTitle title="近 12 个月" subtitle="点击柱形查看当月明细" /><div className="monthly-bars">{monthly.map((item) => <button key={item.key} title={`${formatMonth(item.key)} · ¥${yuan(item.amount)}`} aria-label={`查看 ${formatMonth(item.key)}的消费明细，净消费 ¥${yuan(item.amount)}`} onClick={() => onDetails({ month: item.key })}><span>¥{yuan(item.amount)}</span><span className="bar-track"><i style={{ height: `${Math.max(3, Math.max(0, item.amount) / maxMonth * 100)}%` }} /></span><small>{Number(item.key.slice(5))} 月</small></button>)}</div></section>
     <div className="rank-grid"><Ranking title="商家累计" items={merchants} onChoose={(merchant) => onDetails({ merchant })} /><Ranking title="标签排行" items={tags} onChoose={(tag) => onDetails({ tag })} /></div>
     <section className="panel recent-panel"><div className="section-heading"><PanelTitle title="最近的账单" subtitle="商品或用途优先显示" /><button onClick={() => onDetails()}>查看全部 ›</button></div>{[...current].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6).map((item) => <TransactionLine key={item.id} item={item} onClick={() => onDetails()} />)}</section>
   </div>;
@@ -286,17 +288,18 @@ function TransactionLine({ item, onClick }: { item: Transaction; onClick: () => 
   return <button className="transaction-line" onClick={onClick}><span className="category-icon" style={{ color: CATEGORY_COLORS[item.category] ?? CATEGORY_COLORS.其他 }}>{initials(item.category)}</span><span className="transaction-main"><strong>{display.title}</strong><small>{display.merchant ? `${display.merchant} · ` : ""}{item.date} · {item.category}{item.counted === false ? " · 不计入" : ""}</small></span><b className={item.kind === "refund" || item.kind === "income" ? "positive" : ""}>{item.kind === "refund" || item.kind === "income" ? "+" : "−"} ¥{yuan(item.amount)}</b></button>;
 }
 
-function BillSearch({ query, onSearch }: { query: string; onSearch: (query: string) => void }) {
+function BillSearch({ query, hasSelection, onSearch }: { query: string; hasSelection: boolean; onSearch: (query: string) => void }) {
   const [draft, setDraft] = useState(query);
   const [previousQuery, setPreviousQuery] = useState(query);
+  const input = useRef<HTMLInputElement>(null);
   if (previousQuery !== query) { setPreviousQuery(query); setDraft(query); }
-  return <form className="bill-search" role="search" onSubmit={(event) => { event.preventDefault(); onSearch(draft.trim()); }}><input type="search" aria-label="搜索账单" placeholder="搜索商品、商家、来源或标签 · 回车确认" value={draft} onChange={(event) => setDraft(event.target.value)} /><button className="secondary" type="submit">搜索</button></form>;
+  return <form className="bill-search" role="search" onSubmit={(event) => { event.preventDefault(); onSearch(draft.trim()); }}><input ref={input} type="search" aria-label="搜索账单" placeholder="搜索账单 · 回车确认" value={draft} onChange={(event) => { setDraft(event.target.value); if (!event.target.value) onSearch(""); }} /><button className="secondary" type="submit">搜索</button><button className="secondary" type="button" aria-label="清空搜索" title="清空搜索并取消全部勾选" disabled={!draft && !query && !hasSelection} onClick={() => { setDraft(""); onSearch(""); input.current?.focus(); }}>清空</button></form>;
 }
 
 function ledgerHeaderOffset(target: HTMLElement, includeDay = false) {
   const monthHeader = target.closest(".month-ledger")?.querySelector(".month-context");
   const dayHeader = includeDay ? target.closest(".day-group")?.querySelector(".day-heading") : null;
-  return (document.querySelector(".topbar")?.getBoundingClientRect().height ?? 84) + (monthHeader?.getBoundingClientRect().height ?? 44) + (dayHeader?.getBoundingClientRect().height ?? 0) + 8;
+  return (document.querySelector(".topbar")?.getBoundingClientRect().height ?? 84) + (document.querySelector(".detail-tools")?.getBoundingClientRect().height ?? 0) + (monthHeader?.getBoundingClientRect().height ?? 44) + (dayHeader?.getBoundingClientRect().height ?? 0) + 8;
 }
 
 function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFilter, onEdit, onAdd, onCounted, onLink, onDetach, onGroupSave, onGroupDelete, onTag }: {
@@ -316,10 +319,10 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   const [monthTags, setMonthTags] = useState<Record<string, string>>({});
   const [managedTheme, setManagedTheme] = useState({ month: "", name: "" });
   const [source, setSource] = useState("");
-  const [scope, setScope] = useState<"month" | "day" | "range" | "all">("all");
+  const [scope, setScope] = useState<"month" | "day" | "range" | "all">(initialFilter.day ? "day" : initialFilter.month ? "month" : "all");
   const [start, setStart] = useState(`${month}-01`);
   const [end, setEnd] = useState(monthEnd(month));
-  const [day, setDay] = useState(`${month}-01`);
+  const [day, setDay] = useState(initialFilter.day ?? `${month}-01`);
   const [jumpDate, setJumpDate] = useState<string | null>(null);
   const [activeDate, setActiveDate] = useState("");
   const [dateMessage, setDateMessage] = useState("");
@@ -340,7 +343,7 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   const [groupMonth, setGroupMonth] = useState("");
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [groupError, setGroupError] = useState("");
-  const [toolPanel, setToolPanel] = useState<"filters" | "group" | "manage" | null>(() => Object.values(initialFilter).some(Boolean) ? "filters" : null);
+  const [toolPanel, setToolPanel] = useState<"filters" | "group" | "manage" | null>(() => [initialFilter.category, initialFilter.merchant, initialFilter.tag].some(Boolean) ? "filters" : null);
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number; showGroups: boolean } | null>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuOrigin = useRef<HTMLButtonElement | null>(null);
@@ -350,6 +353,7 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   const dragPreview = useRef<HTMLDivElement>(null);
   const pointerDrag = useRef<{ ids: string[]; title: string; pointerId: number; x: number; y: number; currentX: number; currentY: number; moved: boolean } | null>(null);
   const timeline = useRef<HTMLDivElement>(null);
+  const searchTools = useRef<HTMLDivElement>(null);
   const visibleMonth = useRef<string | null>(null);
   const userScrolling = useRef(false);
   const validRange = scope === "range" ? Boolean(start && end && start <= end) : scope !== "day" || Boolean(day);
@@ -478,10 +482,12 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
   useLayoutEffect(() => {
     const observer = new ResizeObserver((entries) => {
       for (const { target } of entries) {
+        if (target === searchTools.current) target.closest<HTMLElement>(".details-page")?.style.setProperty("--detail-tools-height", `${target.getBoundingClientRect().height}px`);
         const ledger = target.closest<HTMLElement>(".month-ledger");
         ledger?.style.setProperty("--ledger-month-height", `${target.getBoundingClientRect().height}px`);
       }
     });
+    if (searchTools.current) observer.observe(searchTools.current);
     for (const header of timeline.current?.querySelectorAll(".month-context") ?? []) observer.observe(header);
     return () => observer.disconnect();
   }, [timelineMonths]);
@@ -494,7 +500,7 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
     userScrolling.current = false;
     if (firstVisit && month === firstTimelineMonth) return;
     const target = [...(timeline.current?.querySelectorAll<HTMLElement>("[data-month]") ?? [])].find((section) => section.dataset.month === month);
-    if (target) window.scrollTo({ top: Math.max(0, window.scrollY + target.getBoundingClientRect().top - (document.querySelector(".topbar")?.getBoundingClientRect().height ?? 84) - 8), behavior: "auto" });
+    if (target) window.scrollTo({ top: Math.max(0, window.scrollY + target.getBoundingClientRect().top - (document.querySelector(".topbar")?.getBoundingClientRect().height ?? 84) - (searchTools.current?.getBoundingClientRect().height ?? 0) - 8), behavior: "auto" });
   }, [month, scope, firstTimelineMonth, revealId, jumpDate]);
 
   useEffect(() => {
@@ -668,13 +674,13 @@ function Details({ monthlyMode, items, groups, month, onMonthVisible, initialFil
     </div>}
     {linkRequest && <LinkDialog monthlyMode={monthlyMode} items={items} request={linkRequest} onClose={() => setLinkRequest(null)} onLink={(parentId, relation) => { onLink(linkRequest.ids, parentId, relation); setExpandedRelations((old) => new Set([...old, parentId])); setLinkRequest(null); }} />}
     {dragged && <div ref={dragPreview} className="drag-preview" role="status"><strong>正在移动 {dragged.ids.length} 条账单</strong><span>{dragged.title}{dragged.ids.length > 1 ? ` 等 ${dragged.ids.length} 条` : ""}</span><small>{dropRecord ? `松开关联到「${displayTransaction(dropRecord).title}」` : dropTarget ? `松开添加「${dropTarget}」标签` : "拖到标签主题添加标签，或拖到另一笔账单建立关联"}</small>{activeDate && <small>当前位置 {activeDate}</small>}</div>}
-    <section className="detail-toolbar" aria-label="明细功能栏">
-      <div className="detail-tools">
+      <div className="detail-tools" ref={searchTools} aria-label="明细搜索栏">
         <h1>明细</h1>
-        <BillSearch query={query} onSearch={setQuery} />
+        <BillSearch query={query} hasSelection={selectedItems.length > 0} onSearch={(value) => { setQuery(value); if (!value) setSelected(new Set()); }} />
         <button className="secondary monthly-manage-button" aria-pressed={monthlyOnly} title={`月付管理：当前${MONTHLY_MODE_NAMES[monthlyMode]}，可在设置中切换。消费、退款和提前还款均可归入，保留原日期。`} onClick={() => { setMonthlyOnly(!monthlyOnly); if (!monthlyOnly) setExpandedRelations((old) => new Set([...old, ...monthlyRoots])); }}>月付管理</button>
         <button className="secondary" aria-expanded={toolPanel === "filters"} aria-controls="detail-filter-options" onClick={() => setToolPanel(toolPanel === "filters" ? null : "filters")}>筛选{filterCount ? " (" + filterCount + ")" : ""}</button><button className="secondary" aria-label="补记一笔" onClick={onAdd}>补记</button>
       </div>
+    <section className="detail-toolbar" aria-label="明细功能栏">
       <div id="detail-filter-options" className="tool-options" hidden={toolPanel !== "filters"}><div className="filters"><select aria-label="筛选来源" value={source} onChange={(event) => setSource(event.target.value)}><option value="">全部来源</option>{sources.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="筛选分类" value={category} onChange={(event) => setCategory(event.target.value)}><option value="">全部分类</option>{categories.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="筛选商家" value={merchant} onChange={(event) => setMerchant(event.target.value)}><option value="">全部商家</option>{merchants.map((item) => <option key={item}>{item}</option>)}</select><select aria-label="筛选标签" value={tag} onChange={(event) => setTag(event.target.value)}><option value="">全部标签</option>{tags.map((item) => <option key={item}>{item}</option>)}</select></div></div>
       <div className="detail-utility">
         <div className="date-tools">
