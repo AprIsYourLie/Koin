@@ -50,12 +50,13 @@ export type ImportPreview = {
   total: number;
 };
 
-export const STORE_KEY = "koin.transactions.v1";
+// 旧版不认识含活动的账本，必须保留独立的旧存储。
+export const STORE_KEY = "koin.transactions.v2";
 export const CATEGORIES = ["餐饮", "生活", "购物", "数码", "软件服务", "交通", "游戏", "娱乐", "居住", "医疗", "学习", "其他"];
 export const CATEGORY_COLORS: Record<string, string> = {
-  餐饮: "#d69178", 生活: "#7f9b8d", 购物: "#8f86ae", 交通: "#6e9e96", 游戏: "#9988ad",
-  娱乐: "#c9a76b", 居住: "#7890a8", 医疗: "#c98a9a", 学习: "#9a8b7c", 其他: "#9da39f",
-  数码: "#758bb3", 软件服务: "#8c83a8",
+  餐饮: "#e3794c", 生活: "#319981", 购物: "#c25d91", 交通: "#448db9", 游戏: "#7264dc",
+  娱乐: "#b468c7", 居住: "#7185b0", 医疗: "#d36168", 学习: "#ac7a49", 其他: "#85899c",
+  数码: "#4285d9", 软件服务: "#c48c21",
 };
 
 const KINDS: Kind[] = ["expense", "refund", "income", "repayment", "transfer"];
