@@ -2,6 +2,12 @@ export type Kind = "expense" | "refund" | "income" | "repayment" | "transfer";
 export type MonthlyAccounting = "details" | "repayments";
 export type RelationKind = "followup" | "attachment" | "monthly";
 export type PurposeGroup = { id: string; name: string; month: string };
+export type WorkShare = { covered: number; allowance?: number; claim?: string };
+export const paymentSchedules = new Map([
+  ["花呗", { issue: 5, due: 15 }],
+  ["美团月付", { issue: 11, due: 18 }],
+  ["抖音月付", { issue: 1, due: 5 }],
+]);
 
 export type Transaction = {
   id: string;
@@ -23,12 +29,14 @@ export type Transaction = {
   evidence?: unknown[];
   parentId?: string;
   relation?: RelationKind;
+  activity?: string;
+  work?: WorkShare;
 };
 
 export type RecordCorrection = {
   id: string;
-  expected: { merchant: string; category: string; note: string; evidence?: unknown[] };
-  changes: { category?: string; note?: string; evidence?: unknown[] };
+  expected: { merchant: string; category: string; note: string; evidence?: unknown[]; work?: WorkShare | null; activity?: string; date?: string; amount?: number; kind?: Kind };
+  changes: { category?: string; note?: string; evidence?: unknown[]; activity?: string; work?: WorkShare; date?: string; amount?: number };
 };
 
 export type ImportPreview = {
@@ -55,8 +63,34 @@ const DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const GENERIC_NOTES = /^(?:消费|支付订单(?:\(.*\))?|付款码支付(?:[—-]+购买商品)?|网上快捷支付|扫码支付|收钱码收款|收款方备注[:：]?二维码收款|先用后付|先骑后付|京东-订单编号|订单编号[:：]?|tradeDesc)$/i;
 
+const WX_TRANSFER = /^(?:(?:微信)?转账(?:退回|-?退款)?|收到(?:微信)?转账|对外转账)$/;
+const WX_PLACEHOLDER = /^(?:微信支付|微信|\/|-)$/;
+
+export function wechatTransfer(item: Transaction) {
+  if (item.kind === "repayment") return;
+  const proof = item.evidence?.find((e): e is { merchant?: unknown; direction?: unknown } => {
+    if (!e || typeof e !== "object" || !("transactionType" in e)) return false;
+    const source = "source" in e ? e.source : item.source;
+    return typeof source === "string" && ["微信", "微信支付", "WeChat"].includes(source.trim())
+      && typeof e.transactionType === "string" && WX_TRANSFER.test(e.transactionType.trim());
+  });
+  if (!proof && !([item.merchant, item.note].some(v => v && WX_TRANSFER.test(v.trim())) && transactionSources(item).includes("微信"))) return;
+  const name = [item.merchant, proof?.merchant].find((value): value is string =>
+    typeof value === "string" && !!value.trim() && !WX_TRANSFER.test(value.trim()) && !WX_PLACEHOLDER.test(value.trim()));
+  const incoming = item.kind === "income" || (item.kind === "transfer" && proof?.direction === "收入");
+  return { name: name?.trim(), direction: item.kind === "refund" ? "转账退回" : incoming ? "来自" : "转给" };
+}
+
 export function displayTransaction(item: Transaction) {
   const note = item.note?.replace(/^导入行\s*\d+\s*(?:[·•｜|—-]\s*)?/, "").trim();
+  const transfer = wechatTransfer(item);
+  if (transfer) {
+    const purpose = note?.replace(/^转账备注[:：]\s*/, "");
+    const who = transfer.name ? transfer.direction + " " + transfer.name : "";
+    const what = purpose && !WX_TRANSFER.test(purpose) && !WX_PLACEHOLDER.test(purpose) && purpose !== transfer.name ? purpose : "";
+    const fallback = item.kind === "refund" ? "微信转账退回" : transfer.direction === "来自" ? "收到微信转账" : "微信转账";
+    return { title: [who, what].filter(Boolean).join(" · ") || fallback, merchant: undefined, isWechatTransfer: true };
+  }
   const product = (item.kind === "expense" || item.kind === "refund") && note && !GENERIC_NOTES.test(note) && note !== item.merchant ? note : undefined;
   return { title: product ?? item.merchant, merchant: product ? item.merchant : undefined };
 }
@@ -89,7 +123,22 @@ export function groupTransactionsByDay(items: Transaction[]) {
 }
 
 export function netExpense(items: Transaction[]) {
-  return items.reduce((sum, item) => sum + (counts(item) ? item.kind === "refund" ? -item.amount : item.kind === "income" ? 0 : item.amount : 0), 0);
+  return items.reduce((sum, item) => sum + (counts(item) && item.kind !== "income" ? (item.kind === "refund" ? -1 : 1) * personalCents(item) : 0), 0) / 100;
+}
+
+export function personalCents(item: Transaction) {
+  return Math.round(item.amount * 100) - Math.round((item.work?.covered ?? 0) * 100);
+}
+
+export function assignActivity(items: Transaction[], ids: string[], name: string) {
+  const selected = new Set(ids);
+  return items.map(item => selected.has(item.id) ? { ...item, activity: name.trim() || undefined } : item);
+}
+
+export function activityRefunds(items: Transaction[], ids: string[]) {
+  const selected = new Set(ids);
+  return items.filter(row => row.kind === "refund" && row.relation === "followup" && row.parentId
+    && selected.has(row.parentId) && !selected.has(row.id) && !row.activity);
 }
 
 export function relationIndex(items: Transaction[]) {
@@ -127,7 +176,8 @@ export function monthlyPaymentSummary(index: ReturnType<typeof relationIndex>, i
   const records = [...entries.values()];
   const paymentIds = new Set(records.filter((row) => row.kind === "repayment" || row.kind === "transfer" || index.children.get(row.id)?.some((child) => child.relation === "monthly")).map((row) => row.id));
   const details = records.filter((row) => !paymentIds.has(row.id));
-  const total = netExpense(details.map((row) => ({ ...row, counted: true })));
+  // 核对还款时使用原始垫付金额，报销只影响个人花费。
+  const total = netExpense(details.map((row) => ({ ...row, counted: true, work: undefined })));
   const earlyRepayments = records.filter((row) => paymentIds.has(row.id)).reduce((sum, row) => sum + row.amount, 0);
   const paid = (bill?.amount ?? 0) + earlyRepayments;
   return { records, details, total, earlyRepayments, paid, difference: paid - total };
@@ -167,7 +217,7 @@ function validateRelations(items: Transaction[]) {
   }
 }
 
-export function linkTransactions(items: Transaction[], ids: string[], parentId: string, relation: RelationKind, monthlyMode: MonthlyAccounting = "details") {
+export function linkTransactions(items: Transaction[], ids: string[], parentId: string, relation: RelationKind, monthlyMode: MonthlyAccounting | null = "details") {
   if (!items.some((item) => item.id === parentId)) throw new Error("主账单不存在");
   if (relation !== "followup" && relation !== "attachment" && relation !== "monthly") throw new Error("关联类型无效");
   const selected = new Set(ids);
@@ -175,12 +225,12 @@ export function linkTransactions(items: Transaction[], ids: string[], parentId: 
   if (selected.has(parentId)) throw new Error("主账单不能同时被选为它的关联记录");
   if (relation === "monthly") {
     const parent = items.find((item) => item.id === parentId)!;
-    if (parent.kind === "income" || parent.kind === "refund") throw new Error("请选择月付还款账单作为主账单");
+    if (parent.kind === "income" || parent.kind === "refund" || (monthlyMode === null && parent.kind !== "repayment")) throw new Error("请选择月付还款账单作为主账单");
     if (items.some((item) => selected.has(item.id) && item.kind === "income")) throw new Error("月付关联可包含消费、退款或提前还款，不能包含收入");
   }
   const result = items.map((item) => selected.has(item.id) ? { ...item, parentId, relation } : item);
   validateRelations(result);
-  if (relation !== "monthly") return result;
+  if (relation !== "monthly" || monthlyMode === null) return result;
   const index = relationIndex(result);
   let root = index.byId.get(parentId)!;
   while (root.relation === "monthly" && root.parentId && index.byId.has(root.parentId)) root = index.byId.get(root.parentId)!;
@@ -201,11 +251,21 @@ export function monthEnd(month: string) {
   return `${month}-${String(new Date(year, number, 0).getDate()).padStart(2, "0")}`;
 }
 
-function validDate(date: unknown): date is string {
+export function validDate(date: unknown): date is string {
   if (typeof date !== "string" || !DATE.test(date)) return false;
   const [year, month, day] = date.split("-").map(Number);
   const parsed = new Date(year, month - 1, day);
   return parsed.getFullYear() === year && parsed.getMonth() + 1 === month && parsed.getDate() === day;
+}
+
+function validWork(value: unknown, amount: number, kind: Kind) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || kind === "repayment") return false;
+  const work = value as WorkShare;
+  const money = (n: number) => Number.isFinite(n) && n >= 0 && Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
+  return Object.keys(work).every(k => ["covered", "allowance", "claim"].includes(k))
+    && money(work.covered) && work.covered <= amount
+    && (work.allowance === undefined || (kind === "expense" && money(work.allowance)))
+    && (work.claim === undefined || typeof work.claim === "string");
 }
 
 function record(value: unknown): Transaction | null {
@@ -214,6 +274,9 @@ function record(value: unknown): Transaction | null {
   if (typeof item.id !== "string" || !item.id.trim() || !validDate(item.date) || typeof item.merchant !== "string" || !item.merchant.trim()) return null;
   if (typeof item.amount !== "number" || !Number.isFinite(item.amount) || item.amount <= 0 || !KINDS.includes(item.kind as Kind)) return null;
   if (item.counted !== undefined && typeof item.counted !== "boolean") return null;
+  if (item.activity !== undefined && (typeof item.activity !== "string" || !item.activity.trim() || item.activity.length > 80)) return null;
+  if (item.work !== undefined && !validWork(item.work, item.amount, item.kind as Kind)) return null;
+  if (item.evidence !== undefined && !Array.isArray(item.evidence)) return null;
   if (item.tags !== undefined && (!Array.isArray(item.tags) || item.tags.some((tag) => typeof tag !== "string"))) return null;
   if (item.groupIds !== undefined && (!Array.isArray(item.groupIds) || item.groupIds.some((id) => typeof id !== "string" || !id.trim()))) return null;
   if (item.parentId !== undefined && (typeof item.parentId !== "string" || !item.parentId.trim() || !["followup", "attachment", "monthly"].includes(item.relation as string))) return null;
@@ -274,7 +337,7 @@ export function filterTransactions(items: Transaction[], filter: { start?: strin
     if ((filter.start && item.date < filter.start) || (filter.end && item.date > filter.end)) return false;
     if ((filter.category && item.category !== filter.category) || (filter.merchant && item.merchant !== filter.merchant) || (filter.tag && !item.tags?.includes(filter.tag))) return false;
     const sources = transactionSources(item);
-    return (!filter.source || sources.includes(filter.source)) && (!query || [item.merchant, item.note, item.category, item.orderId, ...sources, ...(item.tags ?? [])].join(" ").toLowerCase().includes(query));
+    return (!filter.source || sources.includes(filter.source)) && (!query || [item.merchant, item.note, item.activity, item.work?.claim, item.category, item.orderId, ...sources, ...(item.tags ?? []), wechatTransfer(item)?.name].join(" ").toLowerCase().includes(query));
   });
 }
 
@@ -283,7 +346,7 @@ export function closestLedgerDate(dates: string[], target: string) {
   return sorted.find((date) => date <= target) ?? sorted.at(-1);
 }
 
-export function monthlyTagThemes(items: Transaction[], groups: PurposeGroup[]) {
+export function monthlyTagThemes(items: Transaction[], groups: PurposeGroup[], total = netExpense) {
   const months = new Map<string, Map<string, Transaction[]>>();
   for (const group of groups) {
     if (!months.has(group.month)) months.set(group.month, new Map());
@@ -298,12 +361,12 @@ export function monthlyTagThemes(items: Transaction[], groups: PurposeGroup[]) {
       themes.get(name)!.push(item);
     }
   }
-  return new Map([...months].map(([month, themes]) => [month, [...themes].sort(([a], [b]) => a.localeCompare(b)).map(([name, records]) => ({ name, count: records.length, total: netExpense(records) }))]));
+  return new Map([...months].map(([month, themes]) => [month, [...themes].sort(([a], [b]) => a.localeCompare(b)).map(([name, records]) => ({ name, count: records.length, total: total(records) }))]));
 }
 
 export function readBook(value: unknown, legacyMonth?: string): { transactions: Transaction[]; groups: PurposeGroup[]; invalid: number; total: number } {
   const document = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-  if (document?.version !== undefined && (typeof document.version !== "number" || document.version > 8)) throw new Error("不支持此 JSON 版本");
+  if (document?.version !== undefined && (typeof document.version !== "number" || document.version > 9)) throw new Error("不支持此 JSON 版本");
   const rows = Array.isArray(value) ? value : document?.transactions;
   if (!Array.isArray(rows)) throw new Error("JSON 中没有 transactions 记录列表");
   const rawGroups = document?.groups ?? [];
@@ -331,17 +394,45 @@ export function readBook(value: unknown, legacyMonth?: string): { transactions: 
   return { transactions, groups, invalid: parsed.filter((item) => item === null).length, total: rows.length };
 }
 
-function readCorrections(document: unknown): RecordCorrection[] {
+// 只有原始流水和追加的月付账单逐笔吻合，才能调低消费金额或还原同月购买日。
+function validStatementCorrection({ expected, changes }: RecordCorrection) {
+  const before = expected.evidence;
+  const after = changes.evidence;
+  if (expected.kind !== "expense" || expected.work !== null || !validDate(expected.date) ||
+    !before?.length || !after || JSON.stringify(after.slice(0, -1)) !== JSON.stringify(before) ||
+    Object.keys(changes).some(key => !["evidence", "amount", "date"].includes(key))) return false;
+  const proof = after.at(-1);
+  if (!proof || typeof proof !== "object" || !("statementProvider" in proof) || typeof proof.statementProvider !== "string"
+    || !paymentSchedules.has(proof.statementProvider) || !("statementPostedOn" in proof) || proof.statementPostedOn !== expected.date
+    || !("purchaseDate" in proof) || !("originalAmount" in proof) || !("statementAmount" in proof)) return false;
+  const date = "date" in changes ? changes.date : expected.date;
+  const amount = "amount" in changes ? changes.amount : expected.amount;
+  const money = (n: unknown): n is number => typeof n === "number" && n > 0 && Number.isSafeInteger(Math.round(n * 100)) && Math.round(n * 100) / 100 === n;
+  return validDate(date) && date <= expected.date && date.slice(0, 7) === expected.date.slice(0, 7) && proof.purchaseDate === date
+    && money(amount) && money(expected.amount) && amount <= expected.amount
+    && proof.originalAmount === expected.amount && proof.statementAmount === amount
+    && before.some(row => row && typeof row === "object" && "payment" in row && row.payment === proof.statementProvider
+      && "amount" in row && row.amount === expected.amount && "transactionTime" in row
+      && typeof row.transactionTime === "string" && row.transactionTime.slice(0, 10) === date);
+}
+
+export function readCorrections(document: unknown): RecordCorrection[] {
   if (!document || typeof document !== "object" || !("corrections" in document)) return [];
-  if (!("version" in document) || document.version !== 8 || !Array.isArray(document.corrections)) throw new Error("定向更正文件格式无效，请使用新版 Koin");
+  if (!("version" in document) || (document.version !== 8 && document.version !== 9) || !Array.isArray(document.corrections)) throw new Error("定向更正文件格式无效，请使用新版 Koin");
   const corrections = new Map<string, RecordCorrection>();
   for (const raw of document.corrections) {
     const expected = raw?.expected;
     const changes = raw?.changes;
     if (typeof raw?.id !== "string" || !raw.id.trim() || !expected || !changes || Array.isArray(expected) || Array.isArray(changes) || typeof expected !== "object" || typeof changes !== "object") throw new Error("更正记录格式无效");
-    if (["merchant", "category", "note"].some((key) => typeof expected[key] !== "string") || Object.keys(expected).some((key) => !["merchant", "category", "note", "evidence"].includes(key))) throw new Error("更正基准格式无效");
+    if (["merchant", "category", "note"].some((key) => typeof expected[key] !== "string") || Object.keys(expected).some((key) => !["merchant", "category", "note", "evidence", "activity", "work", "date", "kind", "amount"].includes(key))) throw new Error("更正基准格式无效");
     const keys = Object.keys(changes);
-    if (!keys.length || keys.some((key) => !["category", "note", "evidence"].includes(key)) || ("category" in changes && (typeof changes.category !== "string" || !changes.category.trim())) || ("note" in changes && typeof changes.note !== "string") || ("evidence" in changes && (!Array.isArray(changes.evidence) || !Array.isArray(expected.evidence)))) throw new Error("更正仅支持有效的类别、用途备注和来源凭证");
+    if (!keys.length || keys.some((key) => !["category", "note", "evidence", "activity", "work", "date", "amount"].includes(key)) || ("category" in changes && (typeof changes.category !== "string" || !changes.category.trim())) || ("note" in changes && typeof changes.note !== "string") || ("evidence" in changes && (!Array.isArray(changes.evidence) || !Array.isArray(expected.evidence)))) throw new Error("更正字段无效");
+    if (("date" in changes || "amount" in changes) && (document.version !== 9 || !validStatementCorrection(raw))) throw new Error("月付更正需要匹配的原价、购买日期和入账凭证");
+    if ("activity" in changes || "work" in changes) {
+      if (document.version !== 9 || !validDate(expected.date) || !KINDS.includes(expected.kind) || !Number.isFinite(expected.amount) || expected.amount <= 0 ||
+        expected.activity !== "" || expected.work !== null || typeof changes.activity !== "string" || !changes.activity.trim() || changes.activity.length > 80 ||
+        !validWork(changes.work, expected.amount, expected.kind)) throw new Error("活动与报销更正基准或金额无效");
+    }
     const previous = corrections.get(raw.id);
     if (previous && JSON.stringify(previous) !== JSON.stringify(raw)) throw new Error("同一记录包含相互冲突的更正");
     corrections.set(raw.id, raw as RecordCorrection);
@@ -351,7 +442,7 @@ function readCorrections(document: unknown): RecordCorrection[] {
 
 function correctionState(item: Transaction | undefined, correction: RecordCorrection) {
   if (!item) return "conflict";
-  const value = (key: string) => item[key as keyof Transaction] ?? (key === "evidence" ? [] : "");
+  const value = (key: string) => item[key as keyof Transaction] ?? (key === "evidence" ? [] : key === "work" ? null : "");
   if (Object.entries(correction.changes).every(([key, after]) => JSON.stringify(value(key)) === JSON.stringify(after))) return "applied";
   return Object.entries(correction.expected).every(([key, before]) => JSON.stringify(value(key)) === JSON.stringify(before)) ? "ready" : "conflict";
 }
@@ -401,5 +492,5 @@ export function planImport(existing: Transaction[], document: unknown, existingG
 }
 
 export function createBook(items: Transaction[], groups: PurposeGroup[] = []) {
-  return { version: 7, exportedAt: new Date().toISOString(), groups, transactions: [...items].sort((left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id)) };
+  return { version: items.some(item => item.activity || item.work) ? 9 : 7, exportedAt: new Date().toISOString(), groups, transactions: [...items].sort((left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id)) };
 }
